@@ -1,0 +1,38 @@
+Package {
+    name: "clean_desktop_fade"
+    entry: "clean_desktop_fade.main"
+    ffi: Ffi {
+        symbols: [
+            "GetLastInputInfo",
+            "GetTickCount",
+            "Sleep",
+            "FindWindowA",
+            "FindWindowExA",
+            "GetWindowLongA",
+            "SetWindowLongA",
+            "SetLayeredWindowAttributes",
+            "ShowWindow",
+            "cdf_ui_init",
+            "cdf_ui_wait_ms",
+            "cdf_ui_take_event",
+            "cdf_ui_get_config",
+            "cdf_ui_is_paused",
+            "cdf_ui_shutdown",
+            "cdf_has_visible_app_window",
+            "cdf_has_maximized_or_fullscreen_app",
+            "cdf_set_alpha_safe",
+            "cdf_restore_all_safe",
+            "cdf_mouse_button_down",
+            "cdf_fix_working_dir",
+            "cdf_get_icons_hwnd",
+            "cdf_get_primary_bar_hwnd",
+            "cdf_get_secondary_bar_hwnd",
+            "cdf_trim_memory",
+        ]
+        windows: Link {
+            c_sources: ["tray_ui.c"]
+            libs: ["user32", "kernel32", "shell32", "gdi32", "advapi32", "comctl32", "dwmapi"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

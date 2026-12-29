@@ -1,0 +1,9 @@
+*.exe
+*.obj
+*.pdb
+*.lib
+*.bak
+*.lnk
+.blood/
+target/
+release/

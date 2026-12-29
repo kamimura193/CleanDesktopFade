@@ -1,0 +1,480 @@
+namespace clean_desktop_fade
+
+@repr(C) @derive(Copy)
+pub struct LastInputInfo {
+    cb_size: u32
+    dw_time: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct UiConfig {
+    idle_seconds: f64
+    fade_out_ms: i32
+    fade_in_ms: i32
+    curve_id: i32
+    fade_icons: i32
+    fade_taskbar: i32
+    poll_ms: i32
+    start_minimized: i32
+    wake_icons_on_click: i32
+    wake_taskbar_on_click: i32
+    fade_with_windowed_apps: i32
+    lang_id: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct ChannelState {
+    phase: i32          // 0=visible, 1=fading_out, 2=hidden, 3=fading_in
+    alpha: u8
+    start_alpha: u8
+    start_tick: u32
+}
+
+extern service Win32 {
+    fn get_last_input_info(mut info: LastInputInfo) -> i32 = "GetLastInputInfo"
+    fn get_tick_count() -> u32 = "GetTickCount"
+    fn sleep_ms(ms: u32) = "Sleep"
+    fn find_window_a(class_name: std.ffi.CStr, window_name: Option<std.ffi.CStr>) -> u64 = "FindWindowA"
+    fn find_window_ex_a(parent: u64, child_after: u64, class_name: std.ffi.CStr, window_name: Option<std.ffi.CStr>) -> u64 = "FindWindowExA"
+    fn get_window_long_a(hwnd: u64, index: i32) -> i32 = "GetWindowLongA"
+    fn set_window_long_a(hwnd: u64, index: i32, new_long: i32) -> i32 = "SetWindowLongA"
+    fn set_layered_window_attributes(hwnd: u64, cr_key: u32, b_alpha: u8, dw_flags: u32) -> i32 = "SetLayeredWindowAttributes"
+    fn show_window(hwnd: u64, cmd_show: i32) -> i32 = "ShowWindow"
+    fn ui_init(initial: UiConfig, force_minimized: i32) -> i32 = "cdf_ui_init"
+    fn ui_wait_ms(ms: u32) = "cdf_ui_wait_ms"
+    fn ui_take_event() -> i32 = "cdf_ui_take_event"
+    fn ui_get_config(mut out: UiConfig) = "cdf_ui_get_config"
+    fn ui_is_paused() -> i32 = "cdf_ui_is_paused"
+    fn ui_shutdown() = "cdf_ui_shutdown"
+    fn has_visible_app_window() -> i32 = "cdf_has_visible_app_window"
+    fn has_maximized_or_fullscreen_app() -> i32 = "cdf_has_maximized_or_fullscreen_app"
+    fn set_alpha_safe(hwnd: u64, alpha: u8) = "cdf_set_alpha_safe"
+    fn restore_all_safe() = "cdf_restore_all_safe"
+    fn mouse_button_down() -> i32 = "cdf_mouse_button_down"
+    fn fix_working_dir() = "cdf_fix_working_dir"
+    fn get_icons_hwnd() -> u64 = "cdf_get_icons_hwnd"
+    fn get_primary_bar_hwnd() -> u64 = "cdf_get_primary_bar_hwnd"
+    fn get_secondary_bar_hwnd() -> u64 = "cdf_get_secondary_bar_hwnd"
+    fn trim_memory() = "cdf_trim_memory"
+}
+
+@derive(std.Json)
+pub struct AppConfig {
+    idle_seconds: f64 = 3.0
+    fade_out_ms: u64 = 600
+    fade_in_ms: u64 = 250
+    curve: str = "ease-in-out"
+    fade_icons: bool = true
+    fade_taskbar: bool = true
+    poll_ms: u64 = 50
+    start_minimized: bool = true
+    wake_icons_on_click: bool = true
+    wake_taskbar_on_click: bool = true
+    fade_with_windowed_apps: bool = false
+    language: str = "en"
+}
+
+priv const GWL_EXSTYLE: i32 = -20
+priv const WS_EX_LAYERED: i32 = 524288
+priv const LWA_ALPHA: u32 = 2
+priv const SW_HIDE: i32 = 0
+priv const SW_SHOW: i32 = 5
+priv const FRAME_MS: u32 = 16
+
+priv const EV_NONE: i32 = 0
+priv const EV_SAVE: i32 = 1
+priv const EV_RESTORE: i32 = 2
+priv const EV_PAUSE: i32 = 3
+priv const EV_EXIT: i32 = 4
+
+@overflow(wrap)
+priv fn ticks_elapsed_ms(now_tick: u32, prev_tick: u32) -> u32 {
+    now_tick - prev_tick
+}
+
+pub fn curve_to_id(curve: str) -> i32 {
+    match curve {
+        "linear" => 0,
+        "ease-in" => 1,
+        "ease-out" => 2,
+        "ease-in-out" => 3,
+        _ => 3,
+    }
+}
+
+pub fn id_to_curve(id: i32) -> str {
+    match id {
+        0 => "linear",
+        1 => "ease-in",
+        2 => "ease-out",
+        _ => "ease-in-out",
+    }
+}
+
+pub fn lang_to_id(lang: str) -> i32 {
+    match lang {
+        "es" => 1,
+        "fr" => 2,
+        "de" => 3,
+        "pt" => 4,
+        "it" => 5,
+        "nl" => 6,
+        "pl" => 7,
+        "ru" => 8,
+        "tr" => 9,
+        "sv" => 10,
+        "zh" => 11,
+        "ja" => 12,
+        "ko" => 13,
+        "id" => 14,
+        "ar" => 15,
+        _ => 0,
+    }
+}
+
+pub fn id_to_lang(id: i32) -> str {
+    match id {
+        1 => "es",
+        2 => "fr",
+        3 => "de",
+        4 => "pt",
+        5 => "it",
+        6 => "nl",
+        7 => "pl",
+        8 => "ru",
+        9 => "tr",
+        10 => "sv",
+        11 => "zh",
+        12 => "ja",
+        13 => "ko",
+        14 => "id",
+        15 => "ar",
+        _ => "en",
+    }
+}
+
+priv fn to_ui_config(cfg: AppConfig) -> UiConfig {
+    UiConfig {
+        idle_seconds: cfg.idle_seconds,
+        fade_out_ms: cfg.fade_out_ms.to_i32(),
+        fade_in_ms: cfg.fade_in_ms.to_i32(),
+        curve_id: curve_to_id(cfg.curve),
+        fade_icons: if cfg.fade_icons { 1 } else { 0 },
+        fade_taskbar: if cfg.fade_taskbar { 1 } else { 0 },
+        poll_ms: cfg.poll_ms.to_i32(),
+        start_minimized: if cfg.start_minimized { 1 } else { 0 },
+        wake_icons_on_click: if cfg.wake_icons_on_click { 1 } else { 0 },
+        wake_taskbar_on_click: if cfg.wake_taskbar_on_click { 1 } else { 0 },
+        fade_with_windowed_apps: if cfg.fade_with_windowed_apps { 1 } else { 0 },
+        lang_id: lang_to_id(cfg.language),
+    }
+}
+
+priv fn from_ui_config(u: UiConfig) -> AppConfig {
+    AppConfig {
+        idle_seconds: u.idle_seconds,
+        fade_out_ms: if u.fade_out_ms < 0 { 0 } else { u.fade_out_ms.to_u64() },
+        fade_in_ms: if u.fade_in_ms < 0 { 0 } else { u.fade_in_ms.to_u64() },
+        curve: id_to_curve(u.curve_id),
+        fade_icons: u.fade_icons != 0,
+        fade_taskbar: u.fade_taskbar != 0,
+        poll_ms: if u.poll_ms < 16 { 16 } else { u.poll_ms.to_u64() },
+        start_minimized: u.start_minimized != 0,
+        wake_icons_on_click: u.wake_icons_on_click != 0,
+        wake_taskbar_on_click: u.wake_taskbar_on_click != 0,
+        fade_with_windowed_apps: u.fade_with_windowed_apps != 0,
+        language: id_to_lang(u.lang_id),
+    }
+}
+
+pub fn apply_curve(t_in: f64, curve: str) -> f64 {
+    let t = std.num.clamp(t_in, 0.0, 1.0)
+    match curve {
+        "ease-in" => t * t,
+        "ease-out" => 1.0 - (1.0 - t) * (1.0 - t),
+        "ease-in-out" => {
+            if t < 0.5 {
+                2.0 * t * t
+            } else {
+                let u = -2.0 * t + 2.0
+                1.0 - (u * u) / 2.0
+            }
+        }
+        _ => t,
+    }
+}
+
+priv fn ensure_layered(hwnd: u64) needs { Win32 } {
+    if hwnd == 0 {
+        return
+    }
+    let style = Win32.get_window_long_a(hwnd, GWL_EXSTYLE)
+    if (style & WS_EX_LAYERED) == 0 {
+        let _ = Win32.set_window_long_a(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED)
+    }
+}
+
+priv fn set_alpha(hwnd: u64, alpha: u8) needs { Win32 } {
+    if hwnd == 0 {
+        return
+    }
+    ensure_layered(hwnd)
+    let _ = Win32.set_layered_window_attributes(hwnd, 0, alpha, LWA_ALPHA)
+}
+
+priv fn find_desktop_icons_hwnd() -> u64 needs { Win32 } {
+    let progman = Win32.find_window_a(c"Progman", .None)
+    if progman != 0 {
+        let def_view = Win32.find_window_ex_a(progman, 0, c"SHELLDLL_DefView", .None)
+        if def_view != 0 {
+            let lv = Win32.find_window_ex_a(def_view, 0, c"SysListView32", .None)
+            if lv != 0 {
+                return lv
+            }
+        }
+    }
+
+    loop (worker: u64 = Win32.find_window_ex_a(0, 0, c"WorkerW", .None)) {
+        if worker == 0 {
+            break 0
+        }
+        let def_view = Win32.find_window_ex_a(worker, 0, c"SHELLDLL_DefView", .None)
+        if def_view != 0 {
+            let lv = Win32.find_window_ex_a(def_view, 0, c"SysListView32", .None)
+            if lv != 0 {
+                break lv
+            }
+        }
+        continue(Win32.find_window_ex_a(0, worker, c"WorkerW", .None))
+    }
+}
+
+priv fn find_taskbars() -> (u64, u64) needs { Win32 } {
+    let primary = Win32.find_window_a(c"Shell_TrayWnd", .None)
+    let secondary = Win32.find_window_a(c"Shell_SecondaryTrayWnd", .None)
+    (primary, secondary)
+}
+
+priv fn apply_icons_alpha(alpha: u8) needs { Win32 } {
+    let icons = Win32.get_icons_hwnd()
+    if icons != 0 {
+        Win32.set_alpha_safe(icons, alpha)
+    }
+}
+
+priv fn apply_taskbar_alpha(alpha: u8) needs { Win32 } {
+    let primary = Win32.get_primary_bar_hwnd()
+    if primary != 0 {
+        Win32.set_alpha_safe(primary, alpha)
+    }
+    let secondary = Win32.get_secondary_bar_hwnd()
+    if secondary != 0 {
+        Win32.set_alpha_safe(secondary, alpha)
+    }
+}
+
+priv fn visible_channel() -> ChannelState {
+    ChannelState { phase: 0, alpha: 255, start_alpha: 255, start_tick: 0 }
+}
+
+priv fn step_channel(
+    ch: ChannelState,
+    enabled: bool,
+    should_hide: bool,
+    wake_on_click: bool,
+    has_app: bool,
+    clicked: bool,
+    now_tick: u32,
+    cfg: AppConfig,
+    is_icons: bool,
+) -> ChannelState needs { Win32 } {
+    if !enabled {
+        if ch.phase != 0 || ch.alpha != 255 {
+            if is_icons { apply_icons_alpha(255) } else { apply_taskbar_alpha(255) }
+        }
+        return visible_channel()
+    }
+
+    if ch.phase == 0 {
+        if should_hide {
+            return ChannelState { phase: 1, alpha: ch.alpha, start_alpha: ch.alpha, start_tick: now_tick }
+        }
+        return visible_channel()
+    } else if ch.phase == 1 {
+        if !should_hide {
+            return ChannelState { phase: 3, alpha: ch.alpha, start_alpha: ch.alpha, start_tick: now_tick }
+        }
+        let elapsed = ticks_elapsed_ms(now_tick, ch.start_tick).to_u64()
+        let next_alpha = fade_step_alpha(ch.start_alpha, 0, elapsed, cfg.fade_out_ms, cfg.curve)
+        if next_alpha != ch.alpha || elapsed >= cfg.fade_out_ms {
+            if is_icons { apply_icons_alpha(next_alpha) } else { apply_taskbar_alpha(next_alpha) }
+        }
+        if elapsed >= cfg.fade_out_ms || next_alpha == 0 {
+            return ChannelState { phase: 2, alpha: 0, start_alpha: 0, start_tick: 0 }
+        }
+        return ChannelState { phase: 1, alpha: next_alpha, start_alpha: ch.start_alpha, start_tick: ch.start_tick }
+    } else if ch.phase == 2 {
+        let wake = if wake_on_click {
+            has_app || clicked
+        } else {
+            !should_hide
+        }
+        if wake {
+            return ChannelState { phase: 3, alpha: 0, start_alpha: 0, start_tick: now_tick }
+        }
+        return ch
+    } else {
+        let elapsed = ticks_elapsed_ms(now_tick, ch.start_tick).to_u64()
+        let next_alpha = fade_step_alpha(ch.start_alpha, 255, elapsed, cfg.fade_in_ms, cfg.curve)
+        if next_alpha != ch.alpha || elapsed >= cfg.fade_in_ms {
+            if is_icons { apply_icons_alpha(next_alpha) } else { apply_taskbar_alpha(next_alpha) }
+        }
+        if elapsed >= cfg.fade_in_ms || next_alpha == 255 {
+            return visible_channel()
+        }
+        return ChannelState { phase: 3, alpha: next_alpha, start_alpha: ch.start_alpha, start_tick: ch.start_tick }
+    }
+}
+
+priv fn restore_all() needs { Win32 } {
+    Win32.restore_all_safe()
+}
+
+priv fn idle_ms_now() -> u32 needs { Win32 } {
+    let info = LastInputInfo { cb_size: 8, dw_time: 0 }
+    let ok = Win32.get_last_input_info(mut info)
+    if ok == 0 {
+        return 0
+    }
+    ticks_elapsed_ms(Win32.get_tick_count(), info.dw_time)
+}
+
+priv fn load_config() -> AppConfig needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text("config.json") ?? ""
+    if raw.is_empty() {
+        return AppConfig {}
+    }
+    std.json.decode<AppConfig>(raw) ?? AppConfig {}
+}
+
+priv fn save_config(cfg: AppConfig) needs { std.sys.Fs } {
+    let encoded = std.json.encode<AppConfig>(cfg)
+    let pretty = std.json.format_pretty(encoded) ?? encoded
+    let _ = std.sys.write_text("config.json", pretty) ?? ()
+}
+
+priv fn fade_step_alpha(start_alpha: u8, end_alpha: u8, elapsed_ms: u64, duration_ms: u64, curve: str) -> u8 {
+    if duration_ms == 0 || elapsed_ms >= duration_ms {
+        return end_alpha
+    }
+    let raw_t = elapsed_ms.to_f64() / duration_ms.to_f64()
+    let eased = apply_curve(raw_t, curve)
+    let s = start_alpha.to_f64()
+    let e = end_alpha.to_f64()
+    let alpha_f = std.num.clamp(s + (e - s) * eased, 0.0, 255.0)
+    alpha_f.to_u64().to_u8()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { Win32 } {
+            Win32.fix_working_dir()
+            let cfg = load_config()
+            let ui_init_ok = Win32.ui_init(to_ui_config(cfg), 0)
+            if ui_init_ok == 0 {
+                return 1
+            }
+            defer Win32.ui_shutdown()
+            defer restore_all()
+
+            loop (
+                cur_cfg: AppConfig = cfg,
+                icons_ch: ChannelState = visible_channel(),
+                bar_ch: ChannelState = visible_channel(),
+            ) {
+                let ev = Win32.ui_take_event()
+                if ev == EV_EXIT {
+                    break
+                }
+                if ev == EV_SAVE {
+                    let ui_c = to_ui_config(cur_cfg)
+                    Win32.ui_get_config(mut ui_c)
+                    let updated = from_ui_config(ui_c)
+                    save_config(updated)
+                    restore_all()
+                    continue(updated, visible_channel(), visible_channel())
+                }
+                if ev == EV_RESTORE {
+                    restore_all()
+                    continue(cur_cfg, visible_channel(), visible_channel())
+                }
+                if ev == EV_PAUSE {
+                    restore_all()
+                    continue(cur_cfg, visible_channel(), visible_channel())
+                }
+
+                if Win32.ui_is_paused() != 0 {
+                    Win32.ui_wait_ms(100)
+                    continue(cur_cfg, icons_ch, bar_ch)
+                }
+
+                let idle_limit_ms = (cur_cfg.idle_seconds * 1000.0).to_u64()
+                let idle = idle_ms_now().to_u64()
+                let has_blocking_app = if cur_cfg.fade_with_windowed_apps {
+                    Win32.has_maximized_or_fullscreen_app() != 0
+                } else {
+                    Win32.has_visible_app_window() != 0
+                }
+                let should_hide = (!has_blocking_app) && (idle >= idle_limit_ms)
+                let clicked = Win32.mouse_button_down() != 0
+                let now_tick = Win32.get_tick_count()
+
+                let next_icons = step_channel(
+                    icons_ch, cur_cfg.fade_icons, should_hide, cur_cfg.wake_icons_on_click,
+                    has_blocking_app, clicked, now_tick, cur_cfg, true,
+                )
+                let next_bar = step_channel(
+                    bar_ch, cur_cfg.fade_taskbar, should_hide, cur_cfg.wake_taskbar_on_click,
+                    has_blocking_app, clicked, now_tick, cur_cfg, false,
+                )
+
+                let animating = (next_icons.phase == 1) || (next_icons.phase == 3) || (next_bar.phase == 1) || (next_bar.phase == 3)
+                let waiting_click = ((next_icons.phase == 2) && cur_cfg.wake_icons_on_click) || ((next_bar.phase == 2) && cur_cfg.wake_taskbar_on_click)
+                let poll = std.num.clamp(cur_cfg.poll_ms, 50, 1000).to_u32()
+                let wait_ms = if animating {
+                    FRAME_MS
+                } else if waiting_click {
+                    50
+                } else if has_blocking_app {
+                    250
+                } else {
+                    poll
+                }
+                Win32.ui_wait_ms(wait_ms)
+                continue(cur_cfg, next_icons, next_bar)
+            }
+            0
+        }
+    }
+}
+
+test "apply_curve endpoints" {
+    assert apply_curve(0.0, "linear") == 0.0
+    assert apply_curve(1.0, "linear") == 1.0
+    assert apply_curve(0.0, "ease-in") == 0.0
+    assert apply_curve(1.0, "ease-in") == 1.0
+    assert apply_curve(0.0, "ease-out") == 0.0
+    assert apply_curve(1.0, "ease-out") == 1.0
+    assert apply_curve(0.0, "ease-in-out") == 0.0
+    assert apply_curve(1.0, "ease-in-out") == 1.0
+    assert apply_curve(0.5, "ease-in") < 0.5
+    assert apply_curve(0.5, "ease-out") > 0.5
+}
+
+test "lang id roundtrip" {
+    assert id_to_lang(lang_to_id("en")) == "en"
+    assert id_to_lang(lang_to_id("es")) == "es"
+    assert id_to_lang(lang_to_id("ja")) == "ja"
+    assert id_to_lang(lang_to_id("ar")) == "ar"
+    assert id_to_lang(lang_to_id("pt")) == "pt"
+}

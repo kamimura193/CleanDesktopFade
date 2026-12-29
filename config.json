@@ -1,0 +1,14 @@
+{
+  "idle_seconds": 3.0,
+  "fade_out_ms": 600,
+  "fade_in_ms": 250,
+  "curve": "ease-in-out",
+  "fade_icons": true,
+  "fade_taskbar": true,
+  "start_minimized": true,
+  "wake_icons_on_click": true,
+  "wake_taskbar_on_click": true,
+  "fade_with_windowed_apps": false,
+  "poll_ms": 50,
+  "language": "en"
+}
